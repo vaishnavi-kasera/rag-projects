@@ -1,0 +1,125 @@
+import streamlit as st
+import os
+import time
+from dotenv import load_dotenv
+
+from langchain_groq import ChatGroq
+from langchain_ollama import OllamaEmbeddings
+from langchain_community.document_loaders import WebBaseLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_community.vectorstores import FAISS
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_classic.chains.combine_documents import create_stuff_documents_chain
+from langchain_classic.chains.retrieval import create_retrieval_chain
+
+# --------------------------------------------------
+# ENV SETUP
+# --------------------------------------------------
+load_dotenv()
+
+groq_api_key = os.getenv("GROQ_API_KEY")
+if not groq_api_key:
+    raise RuntimeError("❌ GROQ_API_KEY not set in environment")
+
+
+# --------------------------------------------------
+# VECTOR STORE (CACHED)
+# --------------------------------------------------
+@st.cache_resource
+def create_vector_store():
+    embeddings = OllamaEmbeddings(model="nomic-embed-text")
+
+    loader = WebBaseLoader("https://docs.langchain.com/langsmith/trace-with-instructor")
+    docs = loader.load()
+
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+
+    final_docs = splitter.split_documents(docs[:50])
+
+    vectors = FAISS.from_documents(final_docs, embeddings)
+    return vectors
+
+
+# --------------------------------------------------
+# STREAMLIT UI
+# --------------------------------------------------
+st.set_page_config(page_title="RAG with Groq", layout="wide")
+st.title("🔍 RAG Demo – Groq + Ollama + FAISS")
+
+# Load vectors once
+if "vectors" not in st.session_state:
+    with st.spinner("📦 Building vector store (first time only)..."):
+        st.session_state.vectors = create_vector_store()
+
+# --------------------------------------------------
+# LLM + PROMPT
+# --------------------------------------------------
+llm = ChatGroq(groq_api_key=groq_api_key, model_name="llama-3.3-70b-versatile")
+
+prompt_template = ChatPromptTemplate.from_template(
+    """
+You are a domain expert assistant.
+
+Rules:
+- Use ONLY the provided context
+- Do NOT use prior knowledge
+- If the answer is missing, say: "Not found in the provided context But I can help you find it!" and then provide a search query that could be used to find the answer.
+- Do NOT make assumptions
+
+Context:
+{context}
+
+User Question:
+{input}
+
+Answer:
+"""
+)
+
+document_chain = create_stuff_documents_chain(llm, prompt_template)
+
+retriever = st.session_state.vectors.as_retriever(search_kwargs={"k": 3})
+
+retrieval_chain = create_retrieval_chain(retriever, document_chain)
+
+# --------------------------------------------------
+# USER INPUT
+# --------------------------------------------------
+user_prompt = st.text_input("💬 Ask a question from the knowledge base")
+
+enhanced_input = f"""
+You are answering a technical question using retrieved documents.
+
+User Question:
+{user_prompt}
+
+Instructions:
+- Be concise
+- Use bullet points if possible
+- Use terminology from the context
+"""
+
+if user_prompt:
+    start_time = time.process_time()
+
+    with st.spinner("🤖 Thinking..."):
+        response = retrieval_chain.invoke({"input": enhanced_input})
+
+    end_time = time.process_time()
+
+    # --------------------------------------------------
+    # ANSWER
+    # --------------------------------------------------
+    st.subheader("✅ Answer")
+    st.write(response["answer"])
+
+    st.success(f"⏱ Response time: {round(end_time - start_time, 2)} seconds")
+
+    # --------------------------------------------------
+    # SOURCE DOCUMENTS
+    # --------------------------------------------------
+    with st.expander("📚 Retrieved Context (Source Chunks)"):
+        for i, doc in enumerate(response["context"], 1):
+            st.markdown(f"**Chunk {i}**")
+            st.write(doc.page_content[:600] + "...")
+            st.markdown("---")

@@ -1,0 +1,4 @@
+RAG stands for Retrieval Augmented Generation.
+It helps AI answer questions using private data.
+LangChain is used to build RAG pipelines.
+Vector databases store embeddings.
